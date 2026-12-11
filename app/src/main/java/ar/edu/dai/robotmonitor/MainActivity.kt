@@ -18,11 +18,11 @@ import java.util.Locale
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ar.edu.dai.robotmonitor.domain.Denial
 import ar.edu.dai.robotmonitor.domain.FleetRules
-import ar.edu.dai.robotmonitor.domain.Robot
 import ar.edu.dai.robotmonitor.domain.RobotFilter
 import ar.edu.dai.robotmonitor.ui.FleetContent
 import ar.edu.dai.robotmonitor.ui.FleetScreen
 import ar.edu.dai.robotmonitor.ui.OperationUi
+import ar.edu.dai.robotmonitor.ui.RobotRow
 import ar.edu.dai.robotmonitor.ui.RobotUiState
 import ar.edu.dai.robotmonitor.ui.RobotViewModel
 
@@ -116,14 +116,8 @@ fun RobotScreen(
                 if (content.robots.isEmpty()) {
                     item { Text("Ningún robot coincide con el filtro o la búsqueda.") }
                 }
-                items(content.robots, key = { it.id }) { robot ->
-                    val operation = state.extras.operations[robot.id]
-                    RobotCard(
-                        robot = robot,
-                        now = state.now,
-                        operation = operation,
-                        onOperation = { onRequestOperation(robot.id) }
-                    )
+                items(state.rows, key = { it.robot.id }) { row ->
+                    RobotCard(row, onOperation = { onRequestOperation(row.robot.id) })
                 }
             }
         }
@@ -151,20 +145,16 @@ private fun denialText(denial: Denial): String = when (denial) {
 
 private fun operationText(operation: OperationUi): String = when (operation) {
     OperationUi.InProgress -> "Solicitud en curso..."
-    is OperationUi.Accepted -> "Solicitud aceptada (${operation.detail}). La aceptación no confirma que el robot ya ejecutó la operación."
+    is OperationUi.Accepted -> "Aceptada: ${operation.detail}. La aceptación no confirma que el robot ya ejecutó la operación."
     is OperationUi.Rejected -> "Solicitud rechazada: ${operation.detail}"
     OperationUi.Unknown -> "Resultado desconocido: falló la comunicación. No se sabe si el robot recibió la solicitud y no se reenvió."
     is OperationUi.Denied -> "No se envió la solicitud: " + operation.reasons.joinToString(" ") { denialText(it) }
 }
 
 @Composable
-private fun RobotCard(
-    robot: Robot,
-    now: Long,
-    operation: OperationUi?,
-    onOperation: () -> Unit
-) {
-    val denials = FleetRules.denials(robot, now, operation is OperationUi.InProgress)
+private fun RobotCard(row: RobotRow, onOperation: () -> Unit) {
+    val robot = row.robot
+    val operation = row.operation
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text("${robot.id} · ${robot.name}", style = MaterialTheme.typography.titleMedium)
@@ -172,13 +162,12 @@ private fun RobotCard(
             Text("Batería: ${robot.battery}% · Estado: ${robot.status.name}")
             LinearProgressIndicator(progress = { (robot.battery / 100f).coerceIn(0f, 1f) },
                 modifier = Modifier.fillMaxWidth())
-            val seconds = FleetRules.telemetryAgeMs(robot, now) / 1000L
-            Text("Antigüedad de la telemetría: ${seconds}s", style = MaterialTheme.typography.bodySmall)
-            Button(onClick = onOperation, enabled = denials.isEmpty(), modifier = Modifier.fillMaxWidth()) {
+            Text("Antigüedad de la telemetría: ${row.telemetryAgeSeconds}s", style = MaterialTheme.typography.bodySmall)
+            Button(onClick = onOperation, enabled = row.denials.isEmpty(), modifier = Modifier.fillMaxWidth()) {
                 Text("Solicitar operación")
             }
-            if (denials.isNotEmpty() && operation !is OperationUi.InProgress) {
-                Text(denials.joinToString(" ") { denialText(it) },
+            if (row.denials.isNotEmpty()) {
+                Text("No se puede solicitar: " + row.denials.joinToString(" ") { denialText(it) },
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall)
             }

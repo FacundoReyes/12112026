@@ -9,6 +9,7 @@ import ar.edu.dai.robotmonitor.data.RefreshResult
 import ar.edu.dai.robotmonitor.data.RobotRepository
 import ar.edu.dai.robotmonitor.domain.Denial
 import ar.edu.dai.robotmonitor.domain.FleetRules
+import ar.edu.dai.robotmonitor.domain.Robot
 import ar.edu.dai.robotmonitor.domain.RobotFilter
 import ar.edu.dai.robotmonitor.local.RobotDatabase
 import ar.edu.dai.robotmonitor.mock.MockSettings
@@ -34,6 +35,13 @@ sealed interface OperationUi {
     data class Denied(val reasons: List<Denial>) : OperationUi
 }
 
+data class RobotRow(
+    val robot: Robot,
+    val telemetryAgeSeconds: Long,
+    val denials: List<Denial>,
+    val operation: OperationUi?
+)
+
 data class Extras(
     val operations: Map<String, OperationUi> = emptyMap(),
     val operatorLoading: Boolean = false,
@@ -46,7 +54,7 @@ data class RobotUiState(
     val search: String = "",
     val filter: RobotFilter = RobotFilter.ALL,
     val totalRobots: Int = 0,
-    val now: Long = 0L,
+    val rows: List<RobotRow> = emptyList(),
     val extras: Extras = Extras()
 )
 
@@ -84,9 +92,19 @@ class RobotViewModel(
         repository.robots, repository.lastSync, refreshInfo, extras, query
     ) { robots, syncedAt, refresh, extra, (search, filter, now) ->
         val screen = buildFleetScreen(robots, syncedAt, refresh)
-        val content = (screen.content as? FleetContent.Data)?.let { FleetContent.Data(FleetRules.apply(it.robots, filter).matching(search)) }
+        val content = (screen.content as? FleetContent.Data)
+            ?.let { FleetContent.Data(FleetRules.apply(it.robots, filter).matching(search)) }
             ?: screen.content
-        RobotUiState(screen.copy(content = content), refresh.refreshing, search, filter, robots.size, now, extra)
+        val rows = (content as? FleetContent.Data)?.robots.orEmpty().map { robot ->
+            val operation = extra.operations[robot.id]
+            RobotRow(
+                robot = robot,
+                telemetryAgeSeconds = FleetRules.telemetryAgeMs(robot, now) / 1000L,
+                denials = FleetRules.denials(robot, now, operation is OperationUi.InProgress),
+                operation = operation
+            )
+        }
+        RobotUiState(screen.copy(content = content), refresh.refreshing, search, filter, robots.size, rows, extra)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RobotUiState())
 
     private var refreshJob: Job? = null

@@ -17,6 +17,7 @@ import java.util.Date
 import java.util.Locale
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ar.edu.dai.robotmonitor.domain.Robot
+import ar.edu.dai.robotmonitor.domain.RobotFilter
 import ar.edu.dai.robotmonitor.ui.FleetContent
 import ar.edu.dai.robotmonitor.ui.FleetScreen
 import ar.edu.dai.robotmonitor.ui.RobotUiState
@@ -33,6 +34,7 @@ class MainActivity : ComponentActivity() {
                 RobotScreen(
                     state = state,
                     onSearchChange = viewModel::onSearchChange,
+                    onFilterChange = viewModel::onFilterChange,
                     onRefresh = viewModel::refresh,
                     onQueryOperator = viewModel::queryOperator,
                     onRequestOperation = viewModel::requestOperation
@@ -46,6 +48,7 @@ class MainActivity : ComponentActivity() {
 fun RobotScreen(
     state: RobotUiState,
     onSearchChange: (String) -> Unit,
+    onFilterChange: (RobotFilter) -> Unit,
     onRefresh: () -> Unit,
     onQueryOperator: () -> Unit,
     onRequestOperation: (String) -> Unit
@@ -77,6 +80,20 @@ fun RobotScreen(
                     modifier = Modifier.fillMaxWidth())
             }
             item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = state.filter == RobotFilter.ALL,
+                        onClick = { onFilterChange(RobotFilter.ALL) },
+                        label = { Text("Todos") }
+                    )
+                    FilterChip(
+                        selected = state.filter == RobotFilter.CRITICAL,
+                        onClick = { onFilterChange(RobotFilter.CRITICAL) },
+                        label = { Text("Críticos") }
+                    )
+                }
+            }
+            item {
                 Button(onClick = onRefresh, enabled = !state.refreshing,
                     modifier = Modifier.fillMaxWidth()) { Text("Actualizar") }
                 if (state.refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -90,7 +107,13 @@ fun RobotScreen(
             }
             val content = state.fleet.content
             if (content is FleetContent.Data) {
-                item { Text("Robots: ${content.robots.size}", style = MaterialTheme.typography.titleMedium) }
+                item {
+                    Text("Robots: ${content.robots.size} de ${state.totalRobots}",
+                        style = MaterialTheme.typography.titleMedium)
+                }
+                if (content.robots.isEmpty()) {
+                    item { Text("Ningún robot coincide con el filtro o la búsqueda.") }
+                }
                 items(content.robots, key = { it.id }) { robot ->
                     RobotCard(robot, onOperation = { onRequestOperation(robot.id) })
                 }

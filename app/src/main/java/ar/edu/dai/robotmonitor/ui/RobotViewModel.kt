@@ -6,6 +6,8 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import ar.edu.dai.robotmonitor.data.RefreshResult
 import ar.edu.dai.robotmonitor.data.RobotRepository
+import ar.edu.dai.robotmonitor.domain.FleetRules
+import ar.edu.dai.robotmonitor.domain.RobotFilter
 import ar.edu.dai.robotmonitor.local.RobotDatabase
 import ar.edu.dai.robotmonitor.mock.MockSettings
 import ar.edu.dai.robotmonitor.remote.ApiClient
@@ -29,6 +31,8 @@ data class RobotUiState(
     val fleet: FleetScreen = FleetScreen(FleetContent.Loading, staleError = false, syncedAt = null),
     val refreshing: Boolean = false,
     val search: String = "",
+    val filter: RobotFilter = RobotFilter.ALL,
+    val totalRobots: Int = 0,
     val extras: Extras = Extras()
 )
 
@@ -45,15 +49,19 @@ class RobotViewModel(
     private val refreshInfo = MutableStateFlow(RefreshInfo())
     private val extras = MutableStateFlow(Extras())
     private val searchFlow = savedState.getStateFlow(SEARCH_KEY, "")
+    private val filterFlow = savedState.getStateFlow(FILTER_KEY, RobotFilter.ALL.name)
+    private val query = combine(searchFlow, filterFlow) { search, filter ->
+        search to RobotFilter.valueOf(filter)
+    }
     private val savedStateHandle = savedState
 
     val state: StateFlow<RobotUiState> = combine(
-        repository.robots, repository.lastSync, refreshInfo, extras, searchFlow
-    ) { robots, syncedAt, refresh, extra, search ->
+        repository.robots, repository.lastSync, refreshInfo, extras, query
+    ) { robots, syncedAt, refresh, extra, (search, filter) ->
         val screen = buildFleetScreen(robots, syncedAt, refresh)
-        val content = (screen.content as? FleetContent.Data)?.let { FleetContent.Data(it.robots.matching(search)) }
+        val content = (screen.content as? FleetContent.Data)?.let { FleetContent.Data(FleetRules.apply(it.robots, filter).matching(search)) }
             ?: screen.content
-        RobotUiState(screen.copy(content = content), refresh.refreshing, search, extra)
+        RobotUiState(screen.copy(content = content), refresh.refreshing, search, filter, robots.size, extra)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RobotUiState())
 
     private var refreshJob: Job? = null
@@ -64,6 +72,10 @@ class RobotViewModel(
 
     fun onSearchChange(value: String) {
         savedStateHandle[SEARCH_KEY] = value
+    }
+
+    fun onFilterChange(filter: RobotFilter) {
+        savedStateHandle[FILTER_KEY] = filter.name
     }
 
     fun refresh() {
@@ -106,5 +118,6 @@ class RobotViewModel(
 
     private companion object {
         const val SEARCH_KEY = "search"
+        const val FILTER_KEY = "filter"
     }
 }

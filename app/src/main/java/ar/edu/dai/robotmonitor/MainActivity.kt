@@ -3,6 +3,7 @@ package ar.edu.dai.robotmonitor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.viewModels
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -11,91 +12,50 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import ar.edu.dai.robotmonitor.mock.MockSettings
-import ar.edu.dai.robotmonitor.remote.ApiClient
-import ar.edu.dai.robotmonitor.remote.RobotDto
-import ar.edu.dai.robotmonitor.mock.OperatorSource
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import ar.edu.dai.robotmonitor.domain.Denial
+import ar.edu.dai.robotmonitor.domain.FleetRules
+import ar.edu.dai.robotmonitor.domain.RobotFilter
+import ar.edu.dai.robotmonitor.ui.FleetContent
+import ar.edu.dai.robotmonitor.ui.FleetScreen
+import ar.edu.dai.robotmonitor.ui.OperationUi
+import ar.edu.dai.robotmonitor.ui.RobotRow
+import ar.edu.dai.robotmonitor.ui.RobotUiState
+import ar.edu.dai.robotmonitor.ui.RobotViewModel
 
 class MainActivity : ComponentActivity() {
+    private val viewModel: RobotViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val settings = MockSettings(applicationContext)
-        val client = ApiClient(settings)
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF174C72))) {
-                RobotScreen(client)
+                val state by viewModel.state.collectAsStateWithLifecycle()
+                RobotScreen(
+                    state = state,
+                    onSearchChange = viewModel::onSearchChange,
+                    onFilterChange = viewModel::onFilterChange,
+                    onRefresh = viewModel::refresh,
+                    onQueryOperator = viewModel::queryOperator,
+                    onRequestOperation = viewModel::requestOperation
+                )
             }
         }
     }
 }
 
-// Implementación inicial deliberadamente incompleta. Refactorizar sin alterar el mock.
 @Composable
-fun RobotScreen(client: ApiClient) {
-    var robots by remember { mutableStateOf(emptyList<RobotDto>()) }
-    var loading by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf("Sin información") }
-    var result by remember { mutableStateOf("Sin solicitudes") }
-    var search by remember { mutableStateOf("") }
-    val scope = rememberCoroutineScope()
-    var operatorLoading by remember { mutableStateOf(false) }
-    var operatorMessage by remember { mutableStateOf("Sin consulta") }
-
-    // GET auxiliar. Al refactorizar, mover el acceso a datos fuera de Compose.
-    fun consultarOperador() {
-        if (operatorLoading) return
-        operatorLoading = true
-        scope.launch {
-            operatorMessage = "Consultando operador..."
-            try {
-                val publico = client.operatorSource() == OperatorSource.PUBLIC
-                val origen = if (publico) "HTTPS público" else "Mock local"
-                val api = if (publico) client.publicOperator else client.mockOperator
-                val ficha = api.consultarOperador()
-                operatorMessage = "$origen: ${ficha.name} (${ficha.username})"
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                operatorMessage = "No se pudo consultar el operador."
-            } finally {
-                operatorLoading = false
-            }
-        }
-    }
-
-    suspend fun actualizar() {
-        loading = true
-        try {
-            robots = client.api.obtenerRobots()
-            message = "Consulta finalizada"
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            robots = emptyList()
-            message = "Sin robots"
-        } finally {
-            loading = false
-        }
-    }
-
-    fun solicitar(id: String) {
-        scope.launch {
-            result = "Enviando solicitud..."
-            try {
-                val reply = client.api.solicitarOperacion(id)
-                result = if (reply.accepted) "Operación completada" else "Solicitud rechazada"
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                result = "Solicitud rechazada"
-            }
-        }
-    }
-
-    LaunchedEffect(Unit) { actualizar() }
-
+fun RobotScreen(
+    state: RobotUiState,
+    onSearchChange: (String) -> Unit,
+    onFilterChange: (RobotFilter) -> Unit,
+    onRefresh: () -> Unit,
+    onQueryOperator: () -> Unit,
+    onRequestOperation: (String) -> Unit
+) {
     Scaffold { innerPadding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(innerPadding),
@@ -110,47 +70,109 @@ fun RobotScreen(client: ApiClient) {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text("Operador", style = MaterialTheme.typography.titleSmall)
-                        OutlinedButton(onClick = { consultarOperador() },
-                            enabled = !operatorLoading) { Text("Consultar operador") }
-                        if (operatorLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        Text(operatorMessage, style = MaterialTheme.typography.bodySmall)
+                        OutlinedButton(onClick = onQueryOperator,
+                            enabled = !state.extras.operatorLoading) { Text("Consultar operador") }
+                        if (state.extras.operatorLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text(state.extras.operatorMessage, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
             item {
-                OutlinedTextField(value = search, onValueChange = { search = it },
+                OutlinedTextField(value = state.search, onValueChange = onSearchChange,
                     label = { Text("Buscar por nombre o ID") }, singleLine = true,
                     modifier = Modifier.fillMaxWidth())
             }
             item {
-                Button(onClick = { scope.launch { actualizar() } }, enabled = !loading,
-                    modifier = Modifier.fillMaxWidth()) { Text("Actualizar") }
-                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text(message, style = MaterialTheme.typography.bodyMedium)
-                Text("Resultado: $result", style = MaterialTheme.typography.bodyMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = state.filter == RobotFilter.ALL,
+                        onClick = { onFilterChange(RobotFilter.ALL) },
+                        label = { Text("Todos") }
+                    )
+                    FilterChip(
+                        selected = state.filter == RobotFilter.CRITICAL,
+                        onClick = { onFilterChange(RobotFilter.CRITICAL) },
+                        label = { Text("Críticos") }
+                    )
+                }
             }
-            val visible = robots.filter { it.name.contains(search, ignoreCase = true) || it.id.contains(search, ignoreCase = true) }
-            item { Text("Robots: ${visible.size}", style = MaterialTheme.typography.titleMedium) }
-            items(visible, key = { it.id }) { robot ->
-                RobotCard(robot, onOperation = { solicitar(robot.id) })
+            item {
+                Button(onClick = onRefresh, enabled = !state.refreshing,
+                    modifier = Modifier.fillMaxWidth()) { Text("Actualizar") }
+                if (state.refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(fleetMessage(state.fleet), style = MaterialTheme.typography.bodyMedium)
+                if (state.fleet.staleError) {
+                    Text("No se pudo actualizar. Se muestran los últimos datos guardados.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            val content = state.fleet.content
+            if (content is FleetContent.Data) {
+                item {
+                    Text("Robots: ${content.robots.size} de ${state.totalRobots}",
+                        style = MaterialTheme.typography.titleMedium)
+                }
+                if (content.robots.isEmpty()) {
+                    item { Text("Ningún robot coincide con el filtro o la búsqueda.") }
+                }
+                items(state.rows, key = { it.robot.id }) { row ->
+                    RobotCard(row, onOperation = { onRequestOperation(row.robot.id) })
+                }
             }
         }
     }
 }
 
+private fun fleetMessage(fleet: FleetScreen): String {
+    val synced = fleet.syncedAt?.let {
+        SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(it))
+    }
+    return when (fleet.content) {
+        FleetContent.Loading -> "Cargando flota..."
+        FleetContent.ErrorNoData -> "No se pudo obtener la flota y no hay datos guardados."
+        FleetContent.EmptyConfirmed -> "Flota vacía confirmada (última consulta $synced)."
+        is FleetContent.Data -> "Última consulta exitosa: $synced"
+    }
+}
+
+private fun denialText(denial: Denial): String = when (denial) {
+    Denial.NOT_IDLE -> "El robot no está en estado IDLE."
+    Denial.LOW_BATTERY -> "Batería menor a ${FleetRules.MIN_BATTERY_TO_OPERATE}%."
+    Denial.STALE_TELEMETRY -> "Telemetría con más de ${FleetRules.MAX_TELEMETRY_AGE_MS / 1000} s de antigüedad."
+    Denial.OPERATION_IN_FLIGHT -> "Ya hay una solicitud en curso para este robot."
+}
+
+private fun operationText(operation: OperationUi): String = when (operation) {
+    OperationUi.InProgress -> "Solicitud en curso..."
+    is OperationUi.Accepted -> "Aceptada: ${operation.detail}. La aceptación no confirma que el robot ya ejecutó la operación."
+    is OperationUi.Rejected -> "Solicitud rechazada: ${operation.detail}"
+    OperationUi.Unknown -> "Resultado desconocido: falló la comunicación. No se sabe si el robot recibió la solicitud y no se reenvió."
+    is OperationUi.Denied -> "No se envió la solicitud: " + operation.reasons.joinToString(" ") { denialText(it) }
+}
+
 @Composable
-private fun RobotCard(robot: RobotDto, onOperation: () -> Unit) {
+private fun RobotCard(row: RobotRow, onOperation: () -> Unit) {
+    val robot = row.robot
+    val operation = row.operation
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text("${robot.id} · ${robot.name}", style = MaterialTheme.typography.titleMedium)
             Text("Sector: ${robot.sector}")
-            Text("Batería: ${robot.battery}% · Estado: ${robot.status}")
-            LinearProgressIndicator(progress = (robot.battery / 100f).coerceIn(0f, 1f),
+            Text("Batería: ${robot.battery}% · Estado: ${robot.status.name}")
+            LinearProgressIndicator(progress = { (robot.battery / 100f).coerceIn(0f, 1f) },
                 modifier = Modifier.fillMaxWidth())
-            val seconds = ((System.currentTimeMillis() - robot.updatedAt) / 1000L).coerceAtLeast(0)
-            Text("Antigüedad al renderizar: ${seconds}s", style = MaterialTheme.typography.bodySmall)
-            Button(onClick = onOperation, modifier = Modifier.fillMaxWidth()) {
+            Text("Antigüedad de la telemetría: ${row.telemetryAgeSeconds}s", style = MaterialTheme.typography.bodySmall)
+            Button(onClick = onOperation, enabled = row.denials.isEmpty(), modifier = Modifier.fillMaxWidth()) {
                 Text("Solicitar operación")
+            }
+            if (row.denials.isNotEmpty()) {
+                Text("No se puede solicitar: " + row.denials.joinToString(" ") { denialText(it) },
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            if (operation != null) {
+                Text(operationText(operation), style = MaterialTheme.typography.bodyMedium)
             }
         }
     }

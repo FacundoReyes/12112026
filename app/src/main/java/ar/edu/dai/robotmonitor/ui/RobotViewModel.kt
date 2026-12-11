@@ -4,38 +4,57 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import ar.edu.dai.robotmonitor.data.RefreshResult
 import ar.edu.dai.robotmonitor.data.RobotRepository
+import ar.edu.dai.robotmonitor.local.RobotDatabase
 import ar.edu.dai.robotmonitor.mock.MockSettings
 import ar.edu.dai.robotmonitor.remote.ApiClient
-import ar.edu.dai.robotmonitor.remote.RobotDto
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-data class RobotUiState(
-    val robots: List<RobotDto> = emptyList(),
-    val loading: Boolean = false,
-    val message: String = "Sin información",
+data class Extras(
     val result: String = "Sin solicitudes",
     val operatorLoading: Boolean = false,
     val operatorMessage: String = "Sin consulta"
 )
 
+data class RobotUiState(
+    val fleet: FleetScreen = FleetScreen(FleetContent.Loading, staleError = false, syncedAt = null),
+    val refreshing: Boolean = false,
+    val search: String = "",
+    val extras: Extras = Extras()
+)
+
 class RobotViewModel(
     application: Application,
-    private val savedState: SavedStateHandle
+    savedState: SavedStateHandle
 ) : AndroidViewModel(application) {
 
-    private val repository = RobotRepository(ApiClient(MockSettings(application)))
+    private val repository = RobotRepository(
+        ApiClient(MockSettings(application)),
+        RobotDatabase.get(application).robotDao()
+    )
 
-    private val _state = MutableStateFlow(RobotUiState())
-    val state: StateFlow<RobotUiState> = _state.asStateFlow()
+    private val refreshInfo = MutableStateFlow(RefreshInfo())
+    private val extras = MutableStateFlow(Extras())
+    private val searchFlow = savedState.getStateFlow(SEARCH_KEY, "")
+    private val savedStateHandle = savedState
 
-    val search: StateFlow<String> = savedState.getStateFlow(SEARCH_KEY, "")
+    val state: StateFlow<RobotUiState> = combine(
+        repository.robots, repository.lastSync, refreshInfo, extras, searchFlow
+    ) { robots, syncedAt, refresh, extra, search ->
+        val screen = buildFleetScreen(robots, syncedAt, refresh)
+        val content = (screen.content as? FleetContent.Data)?.let { FleetContent.Data(it.robots.matching(search)) }
+            ?: screen.content
+        RobotUiState(screen.copy(content = content), refresh.refreshing, search, extra)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RobotUiState())
 
     private var refreshJob: Job? = null
 
@@ -44,29 +63,21 @@ class RobotViewModel(
     }
 
     fun onSearchChange(value: String) {
-        savedState[SEARCH_KEY] = value
+        savedStateHandle[SEARCH_KEY] = value
     }
 
     fun refresh() {
         if (refreshJob?.isActive == true) return
         refreshJob = viewModelScope.launch {
-            _state.update { it.copy(loading = true) }
-            try {
-                val robots = repository.fetchRobots()
-                _state.update { it.copy(robots = robots, message = "Consulta finalizada") }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _state.update { it.copy(robots = emptyList(), message = "Sin robots") }
-            } finally {
-                _state.update { it.copy(loading = false) }
-            }
+            refreshInfo.update { it.copy(refreshing = true) }
+            val result = repository.refresh()
+            refreshInfo.value = RefreshInfo(refreshing = false, failed = result is RefreshResult.Failure)
         }
     }
 
     fun requestOperation(id: String) {
         viewModelScope.launch {
-            _state.update { it.copy(result = "Enviando solicitud...") }
+            extras.update { it.copy(result = "Enviando solicitud...") }
             val text = try {
                 if (repository.requestOperation(id)) "Operación completada" else "Solicitud rechazada"
             } catch (e: CancellationException) {
@@ -74,13 +85,13 @@ class RobotViewModel(
             } catch (e: Exception) {
                 "Solicitud rechazada"
             }
-            _state.update { it.copy(result = text) }
+            extras.update { it.copy(result = text) }
         }
     }
 
     fun queryOperator() {
-        if (_state.value.operatorLoading) return
-        _state.update { it.copy(operatorLoading = true, operatorMessage = "Consultando operador...") }
+        if (extras.value.operatorLoading) return
+        extras.update { it.copy(operatorLoading = true, operatorMessage = "Consultando operador...") }
         viewModelScope.launch {
             val text = try {
                 repository.operatorLabel()
@@ -89,7 +100,7 @@ class RobotViewModel(
             } catch (e: Exception) {
                 "No se pudo consultar el operador."
             }
-            _state.update { it.copy(operatorLoading = false, operatorMessage = text) }
+            extras.update { it.copy(operatorLoading = false, operatorMessage = text) }
         }
     }
 

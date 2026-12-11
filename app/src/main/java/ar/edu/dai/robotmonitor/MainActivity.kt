@@ -12,8 +12,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import ar.edu.dai.robotmonitor.remote.RobotDto
+import ar.edu.dai.robotmonitor.domain.Robot
+import ar.edu.dai.robotmonitor.ui.FleetContent
+import ar.edu.dai.robotmonitor.ui.FleetScreen
 import ar.edu.dai.robotmonitor.ui.RobotUiState
 import ar.edu.dai.robotmonitor.ui.RobotViewModel
 
@@ -25,10 +30,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF174C72))) {
                 val state by viewModel.state.collectAsStateWithLifecycle()
-                val search by viewModel.search.collectAsStateWithLifecycle()
                 RobotScreen(
                     state = state,
-                    search = search,
                     onSearchChange = viewModel::onSearchChange,
                     onRefresh = viewModel::refresh,
                     onQueryOperator = viewModel::queryOperator,
@@ -42,7 +45,6 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun RobotScreen(
     state: RobotUiState,
-    search: String,
     onSearchChange: (String) -> Unit,
     onRefresh: () -> Unit,
     onQueryOperator: () -> Unit,
@@ -63,42 +65,59 @@ fun RobotScreen(
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text("Operador", style = MaterialTheme.typography.titleSmall)
                         OutlinedButton(onClick = onQueryOperator,
-                            enabled = !state.operatorLoading) { Text("Consultar operador") }
-                        if (state.operatorLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        Text(state.operatorMessage, style = MaterialTheme.typography.bodySmall)
+                            enabled = !state.extras.operatorLoading) { Text("Consultar operador") }
+                        if (state.extras.operatorLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text(state.extras.operatorMessage, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
             item {
-                OutlinedTextField(value = search, onValueChange = onSearchChange,
+                OutlinedTextField(value = state.search, onValueChange = onSearchChange,
                     label = { Text("Buscar por nombre o ID") }, singleLine = true,
                     modifier = Modifier.fillMaxWidth())
             }
             item {
-                Button(onClick = onRefresh, enabled = !state.loading,
+                Button(onClick = onRefresh, enabled = !state.refreshing,
                     modifier = Modifier.fillMaxWidth()) { Text("Actualizar") }
-                if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text(state.message, style = MaterialTheme.typography.bodyMedium)
-                Text("Resultado: ${state.result}", style = MaterialTheme.typography.bodyMedium)
+                if (state.refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(fleetMessage(state.fleet), style = MaterialTheme.typography.bodyMedium)
+                if (state.fleet.staleError) {
+                    Text("No se pudo actualizar. Se muestran los últimos datos guardados.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium)
+                }
+                Text("Resultado: ${state.extras.result}", style = MaterialTheme.typography.bodyMedium)
             }
-            val visible = state.robots.filter {
-                it.name.contains(search, ignoreCase = true) || it.id.contains(search, ignoreCase = true)
-            }
-            item { Text("Robots: ${visible.size}", style = MaterialTheme.typography.titleMedium) }
-            items(visible, key = { it.id }) { robot ->
-                RobotCard(robot, onOperation = { onRequestOperation(robot.id) })
+            val content = state.fleet.content
+            if (content is FleetContent.Data) {
+                item { Text("Robots: ${content.robots.size}", style = MaterialTheme.typography.titleMedium) }
+                items(content.robots, key = { it.id }) { robot ->
+                    RobotCard(robot, onOperation = { onRequestOperation(robot.id) })
+                }
             }
         }
     }
 }
 
+private fun fleetMessage(fleet: FleetScreen): String {
+    val synced = fleet.syncedAt?.let {
+        SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(it))
+    }
+    return when (fleet.content) {
+        FleetContent.Loading -> "Cargando flota..."
+        FleetContent.ErrorNoData -> "No se pudo obtener la flota y no hay datos guardados."
+        FleetContent.EmptyConfirmed -> "Flota vacía confirmada (última consulta $synced)."
+        is FleetContent.Data -> "Última consulta exitosa: $synced"
+    }
+}
+
 @Composable
-private fun RobotCard(robot: RobotDto, onOperation: () -> Unit) {
+private fun RobotCard(robot: Robot, onOperation: () -> Unit) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text("${robot.id} · ${robot.name}", style = MaterialTheme.typography.titleMedium)
             Text("Sector: ${robot.sector}")
-            Text("Batería: ${robot.battery}% · Estado: ${robot.status}")
+            Text("Batería: ${robot.battery}% · Estado: ${robot.status.name}")
             LinearProgressIndicator(progress = (robot.battery / 100f).coerceIn(0f, 1f),
                 modifier = Modifier.fillMaxWidth())
             val seconds = ((System.currentTimeMillis() - robot.updatedAt) / 1000L).coerceAtLeast(0)

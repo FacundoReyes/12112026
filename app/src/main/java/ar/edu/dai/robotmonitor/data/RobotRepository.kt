@@ -16,6 +16,12 @@ sealed interface RefreshResult {
     data class Failure(val cause: Exception) : RefreshResult
 }
 
+sealed interface OperationOutcome {
+    data class Accepted(val detail: String) : OperationOutcome
+    data class Rejected(val detail: String) : OperationOutcome
+    data object Unknown : OperationOutcome
+}
+
 class RobotRepository(
     private val client: ApiClient,
     private val dao: RobotDao,
@@ -35,7 +41,14 @@ class RobotRepository(
         RefreshResult.Failure(e)
     }
 
-    suspend fun requestOperation(id: String): Boolean = client.api.solicitarOperacion(id).accepted
+    suspend fun requestOperation(id: String): OperationOutcome = try {
+        val reply = client.api.solicitarOperacion(id)
+        if (reply.accepted) OperationOutcome.Accepted(reply.detail) else OperationOutcome.Rejected(reply.detail)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        OperationOutcome.Unknown
+    }
 
     suspend fun operatorLabel(): String {
         val public = client.operatorSource() == OperatorSource.PUBLIC

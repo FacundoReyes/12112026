@@ -16,10 +16,13 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import ar.edu.dai.robotmonitor.domain.Denial
+import ar.edu.dai.robotmonitor.domain.FleetRules
 import ar.edu.dai.robotmonitor.domain.Robot
 import ar.edu.dai.robotmonitor.domain.RobotFilter
 import ar.edu.dai.robotmonitor.ui.FleetContent
 import ar.edu.dai.robotmonitor.ui.FleetScreen
+import ar.edu.dai.robotmonitor.ui.OperationUi
 import ar.edu.dai.robotmonitor.ui.RobotUiState
 import ar.edu.dai.robotmonitor.ui.RobotViewModel
 
@@ -103,7 +106,6 @@ fun RobotScreen(
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodyMedium)
                 }
-                Text("Resultado: ${state.extras.result}", style = MaterialTheme.typography.bodyMedium)
             }
             val content = state.fleet.content
             if (content is FleetContent.Data) {
@@ -115,7 +117,13 @@ fun RobotScreen(
                     item { Text("Ningún robot coincide con el filtro o la búsqueda.") }
                 }
                 items(content.robots, key = { it.id }) { robot ->
-                    RobotCard(robot, onOperation = { onRequestOperation(robot.id) })
+                    val operation = state.extras.operations[robot.id]
+                    RobotCard(
+                        robot = robot,
+                        now = state.now,
+                        operation = operation,
+                        onOperation = { onRequestOperation(robot.id) }
+                    )
                 }
             }
         }
@@ -134,19 +142,48 @@ private fun fleetMessage(fleet: FleetScreen): String {
     }
 }
 
+private fun denialText(denial: Denial): String = when (denial) {
+    Denial.NOT_IDLE -> "El robot no está en estado IDLE."
+    Denial.LOW_BATTERY -> "Batería menor a ${FleetRules.MIN_BATTERY_TO_OPERATE}%."
+    Denial.STALE_TELEMETRY -> "Telemetría con más de ${FleetRules.MAX_TELEMETRY_AGE_MS / 1000} s de antigüedad."
+    Denial.OPERATION_IN_FLIGHT -> "Ya hay una solicitud en curso para este robot."
+}
+
+private fun operationText(operation: OperationUi): String = when (operation) {
+    OperationUi.InProgress -> "Solicitud en curso..."
+    is OperationUi.Accepted -> "Solicitud aceptada (${operation.detail}). La aceptación no confirma que el robot ya ejecutó la operación."
+    is OperationUi.Rejected -> "Solicitud rechazada: ${operation.detail}"
+    OperationUi.Unknown -> "Resultado desconocido: falló la comunicación. No se sabe si el robot recibió la solicitud y no se reenvió."
+    is OperationUi.Denied -> "No se envió la solicitud: " + operation.reasons.joinToString(" ") { denialText(it) }
+}
+
 @Composable
-private fun RobotCard(robot: Robot, onOperation: () -> Unit) {
+private fun RobotCard(
+    robot: Robot,
+    now: Long,
+    operation: OperationUi?,
+    onOperation: () -> Unit
+) {
+    val denials = FleetRules.denials(robot, now, operation is OperationUi.InProgress)
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text("${robot.id} · ${robot.name}", style = MaterialTheme.typography.titleMedium)
             Text("Sector: ${robot.sector}")
             Text("Batería: ${robot.battery}% · Estado: ${robot.status.name}")
-            LinearProgressIndicator(progress = (robot.battery / 100f).coerceIn(0f, 1f),
+            LinearProgressIndicator(progress = { (robot.battery / 100f).coerceIn(0f, 1f) },
                 modifier = Modifier.fillMaxWidth())
-            val seconds = ((System.currentTimeMillis() - robot.updatedAt) / 1000L).coerceAtLeast(0)
-            Text("Antigüedad al renderizar: ${seconds}s", style = MaterialTheme.typography.bodySmall)
-            Button(onClick = onOperation, modifier = Modifier.fillMaxWidth()) {
+            val seconds = FleetRules.telemetryAgeMs(robot, now) / 1000L
+            Text("Antigüedad de la telemetría: ${seconds}s", style = MaterialTheme.typography.bodySmall)
+            Button(onClick = onOperation, enabled = denials.isEmpty(), modifier = Modifier.fillMaxWidth()) {
                 Text("Solicitar operación")
+            }
+            if (denials.isNotEmpty() && operation !is OperationUi.InProgress) {
+                Text(denials.joinToString(" ") { denialText(it) },
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            if (operation != null) {
+                Text(operationText(operation), style = MaterialTheme.typography.bodyMedium)
             }
         }
     }
